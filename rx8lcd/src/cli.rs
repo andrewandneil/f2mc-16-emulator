@@ -1,6 +1,6 @@
 //! rx8lcd: shows what the radio is drawing on the RX-8's centre information
 //! display, from the bytes the relay Nano sniffs off the display link
-//! (firmware/nano-acc-relay, `LCD| C80 D20 ...` lines with LCDRAW 1).
+//! (`LCD| C80 D20 ...` lines with LCDRAW 1).
 //!
 //! ```text
 //! rx8lcd                         live, Nano on /dev/ttyUSB0

@@ -1,0 +1,16 @@
+[package]
+name = "f2emu"
+version = "0.1.0"
+edition = "2021"
+description = "Run an MB90540/545-series ROM image, bare or on a board model"
+license = "BSD-3-Clause"
+repository = "https://github.com/andrewandneil/f2mc-16-emulator"
+
+[features]
+default = ["rx8"]
+# --board rx8: the Mazda RX-8 head unit (radiosim's board, without its GUI)
+rx8 = ["dep:radiosim"]
+
+[dependencies]
+f2mc16-emulator = { path = ".." }
+radiosim = { path = "../radiosim", default-features = false, optional = true }

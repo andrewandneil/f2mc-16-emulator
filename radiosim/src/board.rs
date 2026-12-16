@@ -11,8 +11,9 @@
 use crate::deck::Deck;
 use crate::i2c;
 use crate::rds;
-use f2mc16_emulator::{Bus, Mcu};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::lcdlog::LcdLog;
+use f2mc16_emulator::Mcu;
+use std::collections::BTreeMap;
 
 pub use f2mc16_emulator::flash::Flash;
 
@@ -95,9 +96,6 @@ pub struct Board {
     /// the MCU: memory, on-chip peripherals, flash
     pub mcu: Mcu,
     pub events: Vec<Event>,
-    /// RAM/I/O addresses whose writes are reported, and pin reads to report
-    pub watch: BTreeSet<usize>,
-    pub watch_reads: bool,
     /// PPG unit 1 (the firmware's tick) borrows lost, by instruction address
     pub tick_lost_at: BTreeMap<u32, u64>,
     /// current beeper tone in Hz (0 = silent) and duty (per mille)
@@ -135,6 +133,11 @@ pub struct Board {
     pub i2c2: i2c::Bus,
     bus_high: bool,
     next_text_at: u64,
+    /// PPG unit 1 borrows lost before the last tick, to attribute new ones
+    tick_lost: u64,
+    /// display text tracker for `messages` (f2emu and other generic hosts)
+    log_lcd: LcdLog,
+    beep_at: u64,
 }
 
 impl Board {
@@ -145,8 +148,6 @@ impl Board {
         let mut b = Board {
             mcu,
             events: Vec::new(),
-            watch: BTreeSet::new(),
-            watch_reads: false,
             tick_lost_at: BTreeMap::new(),
             tone: 0,
             tone_duty: 0,
@@ -188,6 +189,9 @@ impl Board {
             i2c2: i2c::Bus::tuner(),
             bus_high: true,
             next_text_at: 0,
+            tick_lost: 0,
+            log_lcd: LcdLog::new(),
+            beep_at: 0,
         };
         b.mcu.pins[7] &= !0x20; // panel request line idle low
         b
@@ -626,11 +630,12 @@ impl Board {
     }
 
     // ---- time -------------------------------------------------------------------------
-    pub fn tick(&mut self, cycles: u64) {
+    /// Board side of a step, after the MCU has ticked.
+    fn board_tick(&mut self) {
         let lost = self.mcu.ppg_lost[1];
-        self.mcu.tick(cycles);
-        if self.mcu.ppg_lost[1] > lost {
-            *self.tick_lost_at.entry(self.mcu.cur_pc).or_insert(0) += self.mcu.ppg_lost[1] - lost;
+        if lost > self.tick_lost {
+            *self.tick_lost_at.entry(self.mcu.cur_pc).or_insert(0) += lost - self.tick_lost;
+            self.tick_lost = lost;
         }
         let now = self.now();
         if self.deck.is_some() {
@@ -690,38 +695,45 @@ impl Board {
     }
 }
 
-impl Bus for Board {
-    fn r8(&mut self, a: u32) -> u8 {
-        if self.watch_reads && a <= 0x0A {
-            let inputs = !self.mcu.peek(0x10 + a as usize);
-            if inputs != 0 {
-                let key = format!("pin read P{:X} mask {:02X} at {:06X}", a, inputs, self.mcu.cur_pc);
-                if self.mcu.unknown.insert(key.clone()) {
-                    self.events.push(Event::Note(key));
+impl f2mc16_emulator::Board for Board {
+    fn mcu(&self) -> &Mcu {
+        &self.mcu
+    }
+    fn mcu_mut(&mut self) -> &mut Mcu {
+        &mut self.mcu
+    }
+
+    /// Port data and direction writes drive what is wired to the pins.
+    fn io_written(&mut self, a: u32, _v: u8) {
+        if matches!(a, 0x00..=0x0A | 0x10..=0x1A) {
+            self.port_written(a as usize);
+        }
+    }
+
+    fn ticked(&mut self) {
+        self.board_tick();
+    }
+
+    /// The display text, beeps and notes, for hosts that don't read
+    /// `events` themselves (f2emu). UART and SIO bytes are left out: the
+    /// host sees them in the MCU.
+    fn messages(&mut self, out: &mut Vec<String>) {
+        let now = self.now();
+        for e in std::mem::take(&mut self.events) {
+            match e {
+                Event::Lcd(b, rs, ac) => self.log_lcd.byte(b, rs, ac, now),
+                Event::Note(s) => out.push(s),
+                Event::Beep(0, _) => out.push(format!("BEEP off ({} ms)", (now - self.beep_at) / (1000 * MHZ))),
+                Event::Beep(hz, _) => {
+                    self.beep_at = now;
+                    out.push(format!("BEEP {} Hz", hz));
                 }
+                Event::UartTx(..) | Event::SioTx(_) => {}
             }
         }
-        self.mcu.r8(a)
-    }
-
-    fn w8(&mut self, a: u32, v: u8) {
-        let o = a as usize;
-        if a >> 16 == 0 && self.watch.contains(&o) && self.mcu.peek(o) != v {
-            self.events.push(Event::Note(format!("write {:04X} = {:02X} (was {:02X}) at {:06X}, cycle {}",
-                o, v, self.mcu.peek(o), self.mcu.cur_pc, self.now())));
+        if let Some(t) = self.log_lcd.text_line(now, false) {
+            out.push(t);
         }
-        self.mcu.w8(a, v);
-        if matches!(o, 0x00..=0x0A | 0x10..=0x1A) && a >> 16 == 0 {
-            self.port_written(o);
-        }
-    }
-
-    fn pending_irq(&self) -> Option<(u8, u8)> {
-        self.mcu.pending_irq()
-    }
-
-    fn irq_taken(&mut self, vector: u8) {
-        self.mcu.irq_taken(vector)
     }
 }
 

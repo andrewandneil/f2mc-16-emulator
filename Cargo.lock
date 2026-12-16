@@ -1026,6 +1026,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "f2emu"
+version = "0.1.0"
+dependencies = [
+ "f2mc16-emulator",
+ "radiosim",
+]
+
+[[package]]
 name = "f2mc16-emulator"
 version = "0.1.0"
 

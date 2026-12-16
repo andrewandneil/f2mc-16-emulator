@@ -9,12 +9,8 @@ repository = "https://github.com/andrewandneil/f2mc-16-emulator"
 [lib]
 name = "f2mc16_emulator"
 
-[[bin]]
-name = "f2emu"
-path = "src/bin/f2emu.rs"
-
 [workspace]
-members = [".", "radiosim", "rx8lcd"]
+members = [".", "f2emu", "radiosim", "rx8lcd"]
 resolver = "2"
 
 [profile.release]

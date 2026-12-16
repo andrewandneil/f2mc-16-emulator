@@ -28,7 +28,7 @@
 
 use eframe::egui;
 use crate::board::{Board, Event, Power, MHZ};
-use crate::cpu::Cpu;
+use f2mc16_emulator::Emulator;
 use crate::{deck, KNOB_AUDIO, KNOB_CLIMATE1, KNOB_CLIMATE2, KNOB_VOLUME};
 use rx8lcd::{view::LcdView, Nju6623};
 use std::collections::VecDeque;
@@ -143,12 +143,12 @@ fn run_sim(rom: Vec<u8>, sh: Arc<Mutex<Shared>>, ctx: egui::Context) {
         if md {
             board.deck = Some(deck::Deck::new(12));
         }
-        let mut cpu = Cpu::new(board);
+        let mut emu = Emulator::new(board);
         let mut lcd = Nju6623::default();
         let mut keys = 0u32;
         let mut key_at = [0u64; 32];
         let mut power = sh.lock().unwrap().power;
-        cpu.bus.set_power(power);
+        emu.cpu.bus.set_power(power);
         let wall0 = Instant::now();
         let mut sim0 = 0u64; // sim time at wall0 (moves when switching speed)
         let mut was_realtime = true;
@@ -156,27 +156,17 @@ fn run_sim(rom: Vec<u8>, sh: Arc<Mutex<Shared>>, ctx: egui::Context) {
         let mut fault: Option<String> = None;
         loop {
             // one slice
-            let slice_end = cpu.bus.now() + 5_000 * MHZ;
-            while fault.is_none() && cpu.bus.now() < slice_end {
-                if cpu.bus.mcu.sleeping {
-                    if cpu.bus.wake_request() {
-                        cpu.bus.mcu.sleeping = false;
-                    } else {
-                        cpu.bus.tick(64);
-                        continue;
-                    }
-                }
-                let pc = (cpu.pcb as u32) << 16 | cpu.pc as u32;
-                cpu.bus.mcu.cur_pc = pc;
-                let c = cpu.step();
-                cpu.bus.tick(c as u64);
-                if let Some(f) = cpu.fault.take() {
+            let slice_end = emu.cpu.bus.now() + 5_000 * MHZ;
+            while fault.is_none() && emu.cpu.bus.now() < slice_end {
+                let pc = emu.pc();
+                emu.step();
+                if let Some(f) = emu.cpu.fault.take() {
                     fault = Some(format!("CPU stopped at {:06X}: {}", pc, f));
                 }
             }
             let mut lcd_changed = false;
             let mut notes = Vec::new();
-            for e in std::mem::take(&mut cpu.bus.events) {
+            for e in std::mem::take(&mut emu.cpu.bus.events) {
                 match e {
                     Event::Lcd(b, rs, ac) => {
                         lcd.feed(if ac { 'G' } else if rs { 'D' } else { 'C' }, b);
@@ -195,7 +185,7 @@ fn run_sim(rom: Vec<u8>, sh: Arc<Mutex<Shared>>, ctx: egui::Context) {
             let realtime;
             {
                 let mut s = sh.lock().unwrap();
-                let now = cpu.bus.now();
+                let now = emu.cpu.bus.now();
                 for n in notes {
                     s.log(format!("{} {}", stamp(now), n));
                 }
@@ -205,7 +195,7 @@ fn run_sim(rom: Vec<u8>, sh: Arc<Mutex<Shared>>, ctx: egui::Context) {
                 }
                 if s.power != power {
                     power = s.power;
-                    cpu.bus.set_power(power);
+                    emu.cpu.bus.set_power(power);
                     s.log(format!("{} POWER {}", stamp(now), power.name()));
                 }
                 if s.keys != keys {
@@ -221,19 +211,19 @@ fn run_sim(rom: Vec<u8>, sh: Arc<Mutex<Shared>>, ctx: egui::Context) {
                         }
                     }
                     keys = new;
-                    cpu.bus.set_keys(keys);
+                    emu.cpu.bus.set_keys(keys);
                 }
                 for (k, c) in std::mem::take(&mut s.turns) {
-                    cpu.bus.turn(k, c);
+                    emu.cpu.bus.turn(k, c);
                 }
-                let st = cpu.bus.rds_station().map(|r| (r.pi, r.ta, String::from_utf8_lossy(&r.ps).trim().to_string()));
+                let st = emu.cpu.bus.rds_station().map(|r| (r.pi, r.ta, String::from_utf8_lossy(&r.ps).trim().to_string()));
                 if std::mem::take(&mut s.ta_toggle) {
                     match st {
-                        Some((pi, ta, _)) => cpu.bus.set_ta(pi, !ta),
+                        Some((pi, ta, _)) => emu.cpu.bus.set_ta(pi, !ta),
                         None => s.log("no RDS station tuned: no traffic news to start".into()),
                     }
                 }
-                let (band, f) = cpu.bus.tuned();
+                let (band, f) = emu.cpu.bus.tuned();
                 s.tuned = match (band, st) {
                     (0, Some((pi, ta, ps))) => format!("FM {}.{:02} \"{ps}\" PI {pi:04X}{}", f / 100, f % 100, if ta { " TA" } else { "" }),
                     (0, None) => format!("FM {}.{:02}", f / 100, f % 100),
@@ -264,9 +254,9 @@ fn run_sim(rom: Vec<u8>, sh: Arc<Mutex<Shared>>, ctx: egui::Context) {
             // pace to real time
             if realtime {
                 if !was_realtime {
-                    sim0 = cpu.bus.now() - (wall0.elapsed().as_micros() as u64) * MHZ;
+                    sim0 = emu.cpu.bus.now() - (wall0.elapsed().as_micros() as u64) * MHZ;
                 }
-                let target = Duration::from_micros((cpu.bus.now() - sim0) / MHZ);
+                let target = Duration::from_micros((emu.cpu.bus.now() - sim0) / MHZ);
                 if let Some(d) = target.checked_sub(wall0.elapsed()) {
                     std::thread::sleep(d);
                 }

@@ -3,7 +3,9 @@
 
 pub mod board;
 pub mod cli;
+#[cfg(feature = "gui")]
 pub mod gui;
+pub mod lcdlog;
 pub use f2mc16_emulator::{cpu, flash};
 pub mod climate;
 pub mod deck;

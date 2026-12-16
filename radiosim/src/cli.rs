@@ -29,8 +29,9 @@
 //! The firmware image contains the radio's code and is not distributed.
 
 use crate::board::{self, Board, Event, MHZ};
-use crate::cpu::Cpu;
+use f2mc16_emulator::{Emulator, Load};
 use crate::deck;
+use crate::lcdlog::LcdLog;
 use std::collections::HashMap;
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -310,59 +311,6 @@ fn parse() -> Opts {
     o
 }
 
-/// Groups display bytes into lines and tracks the text, like the Nano does.
-struct LcdOut {
-    tokens: Vec<String>,
-    last_byte: u64,
-    text: [u8; 12],
-    shown: [u8; 12],
-    addr: u8,
-    cgram: bool,
-    /// when the text last changed (it is printed once it has held 100 ms,
-    /// as the firmware keeps the link busy redrawing the custom glyphs)
-    changed_at: u64,
-    pending: [u8; 12],
-}
-
-impl LcdOut {
-    fn byte(&mut self, b: u8, rs: bool, ac: bool, now: u64) {
-        self.tokens.push(format!("{}{:02X}", if ac { 'G' } else if rs { 'D' } else { 'C' }, b));
-        self.last_byte = now;
-        if ac {
-            self.cgram = true;
-        } else if !rs {
-            if b == 0x01 {
-                self.text = [b' '; 12];
-            }
-            if b & 0x80 != 0 {
-                self.addr = b;
-                self.cgram = false;
-            }
-        } else if !self.cgram {
-            if (0x80..0x8C).contains(&self.addr) {
-                self.text[(self.addr - 0x80) as usize] = if (0x20..0x7F).contains(&b) { b } else { b'?' };
-            }
-            self.addr = self.addr.wrapping_add(1);
-        }
-    }
-    fn flush(&mut self, now: u64, force: bool, out: &mut impl Write) {
-        let quiet = now - self.last_byte >= 30_000 * MHZ;
-        if !self.tokens.is_empty() && (quiet || force || self.tokens.len() >= 24) {
-            let _ = writeln!(out, "{} LCD| {}", stamp(now), self.tokens.join(" "));
-            self.tokens.clear();
-        }
-        if self.text != self.pending {
-            self.pending = self.text;
-            self.changed_at = now;
-        }
-        let held = now - self.changed_at >= 100_000 * MHZ;
-        if self.text != self.shown && (quiet || force || held) {
-            self.shown = self.text;
-            let _ = writeln!(out, "{} LCD \"{}\"", stamp(now), String::from_utf8_lossy(&self.text));
-        }
-    }
-}
-
 fn stamp(cycles: u64) -> String {
     let ms = cycles / (1000 * MHZ);
     let s = ms / 1000;
@@ -383,8 +331,8 @@ pub fn main() {
         o.pins.iter().filter(|x| x.3 > 0.0).map(|&(p, b, l, t)| ((t * 1e6) as u64 * MHZ, p, b, l)).collect();
     pin_events.sort_by_key(|x| x.0);
     let mut pin_events = pin_events.into_iter().peekable();
-    board.watch.extend(o.watch.iter().copied());
-    board.watch_reads = o.pin_reads;
+    board.mcu.watch.extend(o.watch.iter().map(|&a| a as u32));
+    board.mcu.watch_reads = o.pin_reads;
     board.panel.debug = o.panel_debug;
     board.i2c.verbose = o.i2c_log;
     board.i2c2.verbose = o.i2c_log;
@@ -470,7 +418,7 @@ pub fn main() {
     if let Some(ms) = o.erase_ms {
         board.mcu.flash.as_mut().unwrap().erase_cycles = (ms * 1e6) as u64; // flash times are in ns
     }
-    let mut cpu = Cpu::new(board);
+    let mut emu = Emulator::new(board);
     let stdout = std::io::stdout();
     let mut out: Box<dyn Write> = if o.uart1_stdio { Box::new(std::io::stderr()) } else { Box::new(stdout.lock()) };
     // --uart1-stdio: a thread reads stdin; None marks the end of input
@@ -505,28 +453,28 @@ pub fn main() {
         // write enable left set, interrupts off
         let code = std::fs::read(f).unwrap_or_else(|e| panic!("{}: {}", f, e));
         for (i, b) in code.iter().enumerate() {
-            cpu.bus.poke(*a as usize + i, *b);
+            emu.cpu.bus.poke(*a as usize + i, *b);
         }
-        cpu.bus.poke(0xAE, 0x20);
-        cpu.pcb = 0;
-        cpu.pc = *a;
+        emu.cpu.bus.poke(0xAE, 0x20);
+        emu.cpu.pcb = 0;
+        emu.cpu.pc = *a;
         // the boot ROM's stack and PS at the jump, measured on the bench
         // (a RAM survey kernel): SP 0170 in bank 00, PS 00A0 (RP 0, ILM 0)
-        cpu.ps = 0x00A0;
-        cpu.ssb = 0;
-        cpu.usb = 0;
-        cpu.ssp = 0x0170;
-        cpu.usp = 0x0170;
+        emu.cpu.ps = 0x00A0;
+        emu.cpu.ssb = 0;
+        emu.cpu.usb = 0;
+        emu.cpu.ssp = 0x0170;
+        emu.cpu.usp = 0x0170;
         let _ = writeln!(out, "{} NOTE kernel: {} bytes from {} at {:04X}; pin 7 {}", stamp(0), code.len(), f, a,
             if o.pin7_low { "held low (watchdog off)" } else { "free (watchdog on: needs PA0 toggling)" });
     }
     // the board's external watchdog (programming header pin 7, PA0): only
     // modelled for kernels; the firmware feeds it itself
-    let mut pa0_last = (cpu.bus.peek(0x0A) & 1, 0u64);
-    let _ = writeln!(out, "{} NOTE reset: PC {:02X}{:04X}", stamp(0), cpu.pcb, cpu.pc);
+    let mut pa0_last = (emu.cpu.bus.peek(0x0A) & 1, 0u64);
+    let _ = writeln!(out, "{} NOTE reset: PC {:02X}{:04X}", stamp(0), emu.cpu.pcb, emu.cpu.pc);
 
     let end = (o.seconds * 1e6) as u64 * MHZ;
-    let mut lcd = LcdOut { tokens: vec![], last_byte: 0, text: [b' '; 12], shown: [b' '; 12], addr: 0x80, cgram: false, changed_at: 0, pending: [b' '; 12] };
+    let mut lcd = LcdLog::new();
     let mut hot: HashMap<u32, u64> = HashMap::new();
     let mut tracing = 0u32;
     let start = Instant::now();
@@ -535,73 +483,47 @@ pub fn main() {
     let mut uart_last = [0u64; 3];
     let mut beep_at = 0u64;
 
-    // CPU load: time (16 MHz units) spent in sleep, stop or timer mode
-    let mut asleep = 0u64;
     let mut cycles_at: HashMap<u32, u64> = HashMap::new();
-    let (mut load_at, mut load_asleep) = (1_000_000 * MHZ, 0u64);
-    // time per state for --load: running on the main clock, running on the
-    // subclock, sleep (main / sub), timer mode, stop mode
-    let mut modes = [0u64; 6];
-    let (mut mode_t, mut mode_k) = (0u64, 0usize);
-    while cpu.bus.now() < end {
-        if o.load {
-            let now = cpu.bus.now();
-            modes[mode_k] += now - mode_t;
-            mode_t = now;
-            let main_clk = cpu.bus.peek(0xA1) & 0x08 != 0;
-            mode_k = if cpu.bus.mcu.sleeping {
-                match cpu.bus.mcu.lp_kind { 2 => 4, 3 => 5, _ => if main_clk { 2 } else { 3 } }
-            } else if main_clk { 0 } else { 1 };
-        }
-        if o.load && cpu.bus.now() >= load_at {
-            let busy = 100.0 - (asleep - load_asleep) as f64 * 100.0 / (1_000_000 * MHZ) as f64;
-            let tot = modes.iter().sum::<u64>().max(1) as f64;
-            let pc: Vec<String> = modes.iter().map(|m| format!("{:.0}", *m as f64 * 100.0 / tot)).collect();
+    let mut load_at = 1_000_000 * MHZ;
+    let mut load_prev = Load::default();
+    while emu.cpu.bus.now() < end {
+        if o.load && emu.cpu.bus.now() >= load_at {
+            let mut d = Load::default();
+            for (k, n) in d.ns.iter_mut().enumerate() {
+                *n = emu.load.ns[k] - load_prev.ns[k];
+            }
+            load_prev = emu.load;
+            let busy = 100.0 - d.asleep_ns() * 100.0 / d.total_ns().max(1e-9);
+            let pc: Vec<String> = d.percent().iter().map(|m| format!("{:.0}", m)).collect();
             let _ = writeln!(out, "{} LOAD {:.1}% (run main/sub {}/{}%, sleep main/sub {}/{}%, timer {}%, stop {}%)",
-                stamp(cpu.bus.now()), busy, pc[0], pc[1], pc[2], pc[3], pc[4], pc[5]);
-            modes = [0; 6];
+                stamp(emu.cpu.bus.now()), busy, pc[0], pc[1], pc[2], pc[3], pc[4], pc[5]);
             load_at += 1_000_000 * MHZ;
-            load_asleep = asleep;
         }
-        if cpu.bus.mcu.sleeping {
-            if cpu.bus.wake_request() {
-                cpu.bus.mcu.sleeping = false;
-            } else {
-                let t = cpu.bus.now();
-                cpu.bus.tick(64);
-                asleep += cpu.bus.now() - t; // in 16 MHz units, whatever the clock
-                continue;
+        let pc = emu.pc();
+        let running = !emu.mcu().sleeping || emu.mcu().wake_request();
+        if running {
+            if Some(pc) == o.trace_at && tracing == 0 {
+                tracing = o.trace_count;
+            }
+            if tracing > 0 {
+                let _ = writeln!(out, "{}", emu.trace_line());
+                tracing -= 1;
+            }
+            if o.hot && emu.cpu.instructions % 97 == 0 {
+                *hot.entry(pc).or_default() += 1;
             }
         }
-        let pc = (cpu.pcb as u32) << 16 | cpu.pc as u32;
-        if Some(pc) == o.trace_at && tracing == 0 {
-            tracing = o.trace_count;
-        }
-        if tracing > 0 {
-            let r = [cpu.rw(0), cpu.rw(1), cpu.rw(2), cpu.rw(3)];
-            let _ = writeln!(
-                out,
-                "TRACE {:06X} A={:08X} RW0-3={:04X} {:04X} {:04X} {:04X} SP={:04X} PS={:04X}",
-                pc, cpu.acc, r[0], r[1], r[2], r[3], cpu.sp(), cpu.ps
-            );
-            tracing -= 1;
-        }
-        if o.hot && cpu.instructions % 97 == 0 {
-            *hot.entry(pc).or_default() += 1;
-        }
-        cpu.bus.mcu.cur_pc = pc;
-        let c = cpu.step();
-        cpu.bus.tick(c as u64);
-        if o.profile.is_some() {
+        let c = emu.step();
+        if o.profile.is_some() && running {
             *cycles_at.entry(pc).or_default() += c as u64;
         }
-        if let Some(f) = cpu.fault.take() {
-            let _ = writeln!(out, "{} NOTE CPU stopped: {}", stamp(cpu.bus.now()), f);
+        if let Some(f) = emu.cpu.fault.take() {
+            let _ = writeln!(out, "{} NOTE CPU stopped: {}", stamp(emu.cpu.bus.now()), f);
             break;
         }
         if o.kernel.is_some() {
-            let now = cpu.bus.now();
-            let pa0 = cpu.bus.peek(0x0A) & cpu.bus.peek(0x1A) & 1;
+            let now = emu.cpu.bus.now();
+            let pa0 = emu.cpu.bus.peek(0x0A) & emu.cpu.bus.peek(0x1A) & 1;
             if pa0 != pa0_last.0 {
                 pa0_last = (pa0, now);
             } else if !o.pin7_low && now - pa0_last.1 > 2_830_000 * MHZ {
@@ -609,9 +531,9 @@ pub fn main() {
                 break;
             }
         }
-        if !cpu.bus.events.is_empty() {
-            let now = cpu.bus.now();
-            for e in std::mem::take(&mut cpu.bus.events) {
+        if !emu.cpu.bus.events.is_empty() {
+            let now = emu.cpu.bus.now();
+            for e in std::mem::take(&mut emu.cpu.bus.events) {
                 match e {
                     Event::Lcd(b, rs, ac) => lcd.byte(b, rs, ac, now),
                     Event::UartTx(1, b) if o.uart1_stdio => {
@@ -646,18 +568,18 @@ pub fn main() {
                 }
             }
         }
-        if cpu.bus.now() >= next_flush {
-            let now = cpu.bus.now();
+        if emu.cpu.bus.now() >= next_flush {
+            let now = emu.cpu.bus.now();
             if let Some(rx) = &host_rx {
                 while let Ok(m) = rx.try_recv() {
                     match m {
-                        Some(v) => cpu.bus.mcu.uart_rx(1, &v),
+                        Some(v) => emu.cpu.bus.mcu.uart_rx(1, &v),
                         None => host_eof = Some(now),
                     }
                 }
                 // input finished and delivered: stop 200 ms later
                 if let Some(t) = host_eof {
-                    if cpu.bus.mcu.uart_rx_pending(1) == 0 && now - t > 200_000 * MHZ {
+                    if emu.cpu.bus.mcu.uart_rx_pending(1) == 0 && now - t > 200_000 * MHZ {
                         let _ = writeln!(out, "{} NOTE host input ended", stamp(now));
                         break;
                     }
@@ -668,7 +590,7 @@ pub fn main() {
                     break;
                 }
                 pin_events.next();
-                cpu.bus.drive_pin(p, b, l);
+                emu.cpu.bus.drive_pin(p, b, l);
                 let _ = writeln!(out, "{} PIN P{:X}{}={}", stamp(now), p, b, l as u8);
             }
             while let Some(&(t, c, v)) = adc_events.peek() {
@@ -676,7 +598,7 @@ pub fn main() {
                     break;
                 }
                 adc_events.next();
-                cpu.bus.mcu.adc_in[c] = v;
+                emu.cpu.bus.mcu.adc_in[c] = v;
                 let _ = writeln!(out, "{} ADC {}={}", stamp(now), c, v);
             }
             while let Some(&(t, p)) = power.peek() {
@@ -684,7 +606,7 @@ pub fn main() {
                     break;
                 }
                 power.next();
-                cpu.bus.set_power(p);
+                emu.cpu.bus.set_power(p);
                 let _ = writeln!(out, "{} POWER {}", stamp(now), p.name());
             }
             while let Some(&(t, k, down)) = key_events.peek() {
@@ -692,8 +614,8 @@ pub fn main() {
                     break;
                 }
                 key_events.next();
-                let keys = if down { cpu.bus.panel.keys | 1 << k } else { cpu.bus.panel.keys & !(1 << k) };
-                cpu.bus.set_keys(keys);
+                let keys = if down { emu.cpu.bus.panel.keys | 1 << k } else { emu.cpu.bus.panel.keys & !(1 << k) };
+                emu.cpu.bus.set_keys(keys);
                 let _ = writeln!(out, "{} KEY {} {}", stamp(now), k, if down { "down" } else { "up" });
             }
             while let Some(&(t, e)) = tuner_events.peek() {
@@ -702,14 +624,14 @@ pub fn main() {
                 }
                 tuner_events.next();
                 match e {
-                    TunerEvent::Ta(f, on) => match cpu.bus.rds.get(&f).map(|s| s.pi) {
-                        Some(pi) => cpu.bus.set_ta(pi, on),
+                    TunerEvent::Ta(f, on) => match emu.cpu.bus.rds.get(&f).map(|s| s.pi) {
+                        Some(pi) => emu.cpu.bus.set_ta(pi, on),
                         None => eprintln!("--ta: no RDS station on {f}"),
                     },
                     TunerEvent::OnAir(f, on) => {
-                        cpu.bus.stations.retain(|&s| s != f);
+                        emu.cpu.bus.stations.retain(|&s| s != f);
                         if on {
-                            cpu.bus.stations.push(f);
+                            emu.cpu.bus.stations.push(f);
                         }
                         let _ = writeln!(out, "{} NOTE tuner: {} {}", stamp(now), f, if on { "back on the air" } else { "off the air" });
                     }
@@ -720,11 +642,13 @@ pub fn main() {
                     break;
                 }
                 turns.next();
-                cpu.bus.turn(k, c);
+                emu.cpu.bus.turn(k, c);
                 let _ = writeln!(out, "{} TURN knob {} by {}", stamp(now), k, c);
             }
             next_flush = now + 1000 * MHZ;
-            lcd.flush(now, false, &mut out);
+            for l in lcd.flush(now, false) {
+                let _ = writeln!(out, "{} {}", stamp(now), l);
+            }
             for n in 0..3 {
                 if !uart_line[n].is_empty() && (now - uart_last[n] > 5000 * MHZ || uart_line[n].len() >= 32) {
                     let name = ["UART0", "UART1", "SIO"][n];
@@ -742,80 +666,82 @@ pub fn main() {
             }
         }
     }
-    lcd.flush(cpu.bus.now(), true, &mut out);
+    for l in lcd.flush(emu.cpu.bus.now(), true) {
+        let _ = writeln!(out, "{} {}", stamp(emu.cpu.bus.now()), l);
+    }
     for n in 0..3 {
         if !uart_line[n].is_empty() {
             let hex: Vec<String> = uart_line[n].iter().map(|b| format!("{:02X}", b)).collect();
-            let _ = writeln!(out, "{} {}| {}", stamp(cpu.bus.now()), ["UART0", "UART1", "SIO"][n], hex.join(" "));
+            let _ = writeln!(out, "{} {}| {}", stamp(emu.cpu.bus.now()), ["UART0", "UART1", "SIO"][n], hex.join(" "));
         }
     }
-    if cpu.bus.mcu.uart_overruns[1] > 0 {
-        let _ = writeln!(out, "{} NOTE UART1 receive overruns: {}", stamp(cpu.bus.now()), cpu.bus.mcu.uart_overruns[1]);
+    if emu.cpu.bus.mcu.uart_overruns[1] > 0 {
+        let _ = writeln!(out, "{} NOTE UART1 receive overruns: {}", stamp(emu.cpu.bus.now()), emu.cpu.bus.mcu.uart_overruns[1]);
     }
-    if o.kernel.is_some() || cpu.bus.mcu.flash.as_ref().unwrap().programs + cpu.bus.mcu.flash.as_ref().unwrap().erases > 0 {
-        let _ = writeln!(out, "{} NOTE flash: {} program(s), {} sector erase(s)", stamp(cpu.bus.now()),
-            cpu.bus.mcu.flash.as_ref().unwrap().programs, cpu.bus.mcu.flash.as_ref().unwrap().erases);
+    if o.kernel.is_some() || emu.cpu.bus.mcu.flash.as_ref().unwrap().programs + emu.cpu.bus.mcu.flash.as_ref().unwrap().erases > 0 {
+        let _ = writeln!(out, "{} NOTE flash: {} program(s), {} sector erase(s)", stamp(emu.cpu.bus.now()),
+            emu.cpu.bus.mcu.flash.as_ref().unwrap().programs, emu.cpu.bus.mcu.flash.as_ref().unwrap().erases);
     }
     if let Some(f) = &o.save_flash {
-        let _ = std::fs::write(f, &cpu.bus.mcu.rom);
-        let _ = writeln!(out, "{} NOTE flash image saved to {}", stamp(cpu.bus.now()), f);
+        let _ = std::fs::write(f, &emu.cpu.bus.mcu.rom);
+        let _ = writeln!(out, "{} NOTE flash image saved to {}", stamp(emu.cpu.bus.now()), f);
     }
     if let Some(f) = &o.dump_ram {
-        let ram: Vec<u8> = (0..0x2100).map(|a| cpu.bus.peek(a)).collect();
+        let ram: Vec<u8> = (0..0x2100).map(|a| emu.cpu.bus.peek(a)).collect();
         let _ = std::fs::write(f, ram);
     }
     if let Some(f) = &o.eeprom {
-        if let Some(e) = cpu.bus.i2c.eeprom() {
+        if let Some(e) = emu.cpu.bus.i2c.eeprom() {
             if e.dirty {
                 let _ = std::fs::write(f, &e.mem);
-                let _ = writeln!(out, "{} NOTE EEPROM saved to {}", stamp(cpu.bus.now()), f);
+                let _ = writeln!(out, "{} NOTE EEPROM saved to {}", stamp(emu.cpu.bus.now()), f);
             }
         }
     }
 
     let wall = start.elapsed().as_secs_f64();
-    let sim = cpu.bus.now() as f64 / (MHZ as f64 * 1e6);
+    let sim = emu.cpu.bus.now() as f64 / (MHZ as f64 * 1e6);
     let _ = writeln!(
         out,
         "{} NOTE end: {:.2} s simulated in {:.2} s ({:.1}x), {} instructions, PC {:02X}{:04X}, ILM {}, PS {:04X}",
-        stamp(cpu.bus.now()),
+        stamp(emu.cpu.bus.now()),
         sim,
         wall,
         sim / wall.max(1e-9),
-        cpu.instructions,
-        cpu.pcb,
-        cpu.pc,
-        cpu.ilm(),
-        cpu.ps
+        emu.cpu.instructions,
+        emu.cpu.pcb,
+        emu.cpu.pc,
+        emu.cpu.ilm(),
+        emu.cpu.ps
     );
     let _ = writeln!(
         out,
         "{} NOTE CPU awake {:.1}% of the time (asleep {:.2} s; the firmware itself never sleeps while running, so this needs an image that does)",
-        stamp(cpu.bus.now()),
-        100.0 - asleep as f64 * 100.0 / cpu.bus.now().max(1) as f64,
-        asleep as f64 / (MHZ as f64 * 1e6)
+        stamp(emu.cpu.bus.now()),
+        100.0 - emu.load.asleep_ns() * 100.0 / emu.load.total_ns().max(1e-9),
+        emu.load.asleep_ns() / 1e9
     );
     let _ = writeln!(
         out,
         "{} NOTE PPG borrows lost (PUF still set): unit 0 {}, unit 1 (tick) {}, unit 2 {}, unit 3 {}",
-        stamp(cpu.bus.now()),
-        cpu.bus.mcu.ppg_lost[0],
-        cpu.bus.mcu.ppg_lost[1],
-        cpu.bus.mcu.ppg_lost[2],
-        cpu.bus.mcu.ppg_lost[3]
+        stamp(emu.cpu.bus.now()),
+        emu.cpu.bus.mcu.ppg_lost[0],
+        emu.cpu.bus.mcu.ppg_lost[1],
+        emu.cpu.bus.mcu.ppg_lost[2],
+        emu.cpu.bus.mcu.ppg_lost[3]
     );
     if o.stats {
-        let mut v: Vec<_> = cpu.bus.tick_lost_at.iter().collect();
+        let mut v: Vec<_> = emu.cpu.bus.tick_lost_at.iter().collect();
         v.sort_by(|a, b| b.1.cmp(a.1));
         for (pc, n) in v.into_iter().take(15) {
             let _ = writeln!(out, "NOTE tick lost at {:06X}: {}", pc, n);
         }
-        for u in &cpu.bus.mcu.unknown {
+        for u in &emu.cpu.bus.mcu.unknown {
             let _ = writeln!(out, "NOTE unmapped {}", u);
         }
         let mut icr = String::new();
         for i in 0xB0..0xC0 {
-            icr += &format!(" {:02X}", cpu.bus.peek(i));
+            icr += &format!(" {:02X}", emu.cpu.bus.peek(i));
         }
         let _ = writeln!(out, "NOTE ICR{}", icr);
     }
@@ -827,7 +753,7 @@ pub fn main() {
         for (pc, n) in v {
             text += &format!("{:06X} {}\n", pc, n);
         }
-        text += &format!("asleep {}\ntotal {}\n", asleep, cpu.bus.now());
+        text += &format!("asleep {}\ntotal {}\n", ((emu.load.asleep_ns() * MHZ as f64 / 1000.0) as u64), emu.cpu.bus.now());
         std::fs::write(path, text).unwrap_or_else(|e| eprintln!("--profile {path}: {e}"));
     }
     if o.hot {

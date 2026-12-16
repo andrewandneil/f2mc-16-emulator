@@ -60,7 +60,7 @@ fn reset_vector_in_rom() {
     assert_eq!(emu.pc(), 0xFF0000);
     emu.run_for(0.4);
     assert!(emu.cpu.fault.is_none(), "{:?}", emu.cpu.fault);
-    check_blocks(&emu.cpu.bus.uart_tx[1], &rom, 2);
+    check_blocks(&emu.mcu().uart_tx[1], &rom, 2);
 }
 
 /// ROMM mirrors bank FF at 004000-00FFFF.

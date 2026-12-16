@@ -2,9 +2,14 @@
 
 A simulator for the RX-8 head unit's main MCU (Fujitsu MB90F549G), written
 in Rust on the `f2mc16-emulator` crate (CPU and MB90540-series peripherals);
-this crate adds the board: display, control panel, MD deck, tuner, RDS,
-climate module, I²C and the module bus. It runs a dump of the radio's own
-firmware, which is not in this repository.
+this crate is the board (it implements `f2mc16_emulator::Board`): display,
+control panel, MD deck, tuner, RDS, climate module, I²C and the module
+bus. It runs a dump of the radio's own firmware, which is not in this
+repository. `f2emu --board rx8[:md][:power=ign][:variant=N]` runs the same
+board from the generic runner (display text, beeps and notes on stderr);
+`radiosim` and `radiosim-gui` add the RX-8 controls (keys, knobs, tuner,
+power, kernels). The `gui` feature (on by default) builds the window;
+without it the crate has no GUI dependencies.
 
 ```
 cargo build --release                  # builds f2emu, radiosim, radiosim-gui and rx8lcd

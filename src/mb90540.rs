@@ -18,7 +18,6 @@
 //! flash command interface (if enabled). Not modelled: the watchdog (it
 //! never resets), CAN, DMA (EI2OS), the 16-bit reload timers, input capture.
 
-use crate::bus::Bus;
 use crate::flash::{self, Flash};
 use std::collections::{BTreeSet, VecDeque};
 
@@ -86,6 +85,10 @@ pub struct Mcu {
     pub unknown: BTreeSet<String>,
     /// address of the instruction being executed (for notes)
     pub cur_pc: u32,
+    /// bank-00 addresses whose writes are noted (when the value changes)
+    pub watch: BTreeSet<u32>,
+    /// note reads of port input bits (first per port, mask and instruction)
+    pub watch_reads: bool,
     tb_acc: f64,
     wt_acc: f64,
     frt_acc: u64,
@@ -124,6 +127,8 @@ impl Mcu {
             uart_overruns: [0; 2],
             unknown: BTreeSet::new(),
             cur_pc: 0,
+            watch: BTreeSet::new(),
+            watch_reads: false,
             tb_acc: 0.0,
             wt_acc: 0.0,
             frt_acc: 0,
@@ -724,35 +729,37 @@ impl Mcu {
     /// Any enabled request wakes the CPU from a low-power mode, whatever ILM
     /// says.
     pub fn wake_request(&self) -> bool {
-        self.pending_irq().is_some()
+        self.irq().is_some()
     }
 }
 
-impl Bus for Mcu {
-    fn r8(&mut self, a: u32) -> u8 {
+impl Mcu {
+    /// A CPU read: `None` if nothing on the chip answers at `a` (a board
+    /// may, see `Board::ext_read`).
+    pub fn read(&mut self, a: u32) -> Option<u8> {
         if a >= self.rom_base {
-            return self.rom_read(a);
+            return Some(self.rom_read(a));
         }
         if a >> 16 == 0 {
             let o = a as usize;
             if o < 0x100 {
-                return self.io_read(o);
+                if self.watch_reads && o <= 0x0A {
+                    self.note_pin_read(o);
+                }
+                return Some(self.io_read(o));
             }
             if o >= 0x4000 && self.ram[0x6F] & 1 != 0 && self.rom_base <= 0xFF0000 {
-                return self.rom_read(0xFF0000 | a);
+                return Some(self.rom_read(0xFF0000 | a));
             }
             if self.is_ram(o) {
-                return self.ram[o];
+                return Some(self.ram[o]);
             }
         }
-        if let Some(v) = self.ext_read(a) {
-            return v;
-        }
-        self.unknown.insert(format!("read {:06X}", a));
-        0xFF
+        self.ext_read(a)
     }
 
-    fn w8(&mut self, a: u32, v: u8) {
+    /// A CPU write: `false` if nothing on the chip takes it.
+    pub fn write(&mut self, a: u32, v: u8) -> bool {
         if a >= self.rom_base {
             if self.flash.is_some() {
                 let fmcs = self.ram[0xAE];
@@ -763,30 +770,46 @@ impl Bus for Mcu {
             } else {
                 self.unknown.insert(format!("write {:06X} (ROM)", a));
             }
-            return;
+            return true;
         }
         if a >> 16 == 0 {
             let o = a as usize;
+            if !self.watch.is_empty() && self.watch.contains(&a) && self.ram[o] != v {
+                self.notes.push(format!("write {:04X} = {:02X} (was {:02X}) at {:06X}, {:.6} s",
+                    o, v, self.ram[o], self.cur_pc, self.time_ns / 1e9));
+            }
             if o < 0x100 {
                 self.io_write(o, v);
-                return;
+                return true;
             }
             if self.is_ram(o) {
                 self.ram[o] = v;
-                return;
+                return true;
             }
         }
         if let Some(r) = self.ext.iter_mut().find(|r| a >= r.base && ((a - r.base) as usize) < r.data.len()) {
             if r.writable {
                 r.data[(a - r.base) as usize] = v;
-                return;
+                return true;
             }
         }
-        self.unknown.insert(format!("write {:06X}", a));
+        false
+    }
+
+    /// `--pin-reads`-style note: the first read of input bits on a port
+    /// from each instruction.
+    fn note_pin_read(&mut self, p: usize) {
+        let inputs = !self.ram[0x10 + p];
+        if inputs != 0 {
+            let key = format!("pin read P{:X} mask {:02X} at {:06X}", p, inputs, self.cur_pc);
+            if self.unknown.insert(key.clone()) {
+                self.notes.push(key);
+            }
+        }
     }
 
     /// The highest-priority interrupt request, as (vector, level).
-    fn pending_irq(&self) -> Option<(u8, u8)> {
+    pub fn irq(&self) -> Option<(u8, u8)> {
         let mut best: Option<(u8, u8)> = None;
         self.requests(|vec| {
             let lvl = self.ram[0xB0 + ((vec as usize - 11) / 2)] & 7;
@@ -795,9 +818,5 @@ impl Bus for Mcu {
             }
         });
         best
-    }
-
-    fn irq_taken(&mut self, _vector: u8) {
-        self.sleeping = false;
     }
 }

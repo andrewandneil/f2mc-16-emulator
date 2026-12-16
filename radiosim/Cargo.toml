@@ -15,8 +15,14 @@ path = "src/bin/radiosim.rs"
 [[bin]]
 name = "radiosim-gui"
 path = "src/bin/radiosim-gui.rs"
+required-features = ["gui"]
+
+[features]
+default = ["gui"]
+# the window (radiosim-gui); without it the crate has no GUI dependencies
+gui = ["dep:rx8lcd", "dep:eframe"]
 
 [dependencies]
-rx8lcd = { path = "../rx8lcd" }
 f2mc16-emulator = { path = ".." }
-eframe = "0.38"
+rx8lcd = { path = "../rx8lcd", optional = true }
+eframe = { version = "0.38", optional = true }

@@ -2,9 +2,17 @@
 
 An emulator for Fujitsu **F²MC-16LX** microcontrollers of the
 **MB90540/545 series** (MB90F549G, MB90549G, MB90F543, MB90543G, ...),
-written in Rust with no dependencies: the CPU core, the on-chip
-peripherals and the flash command interface, as a library and a
-command-line runner.
+written in Rust: the CPU core, the on-chip peripherals and the flash
+command interface, as a library (no dependencies) and a command-line
+runner, plus a full board model of the Mazda RX-8 head unit built on it.
+
+| Crate | |
+|---|---|
+| `f2mc16-emulator` (this folder) | the MCU library and `f2emu` |
+| [`radiosim`](radiosim/) | the RX-8 head unit (MB90F549G): display, panel, MD/CD/tape deck, tuner, RDS, climate, I²C; `radiosim` and `radiosim-gui` |
+| [`rx8lcd`](rx8lcd/) | the RX-8 information display: NJU6623 model, renderer and live viewer |
+
+No firmware images are included.
 
 > **Status: young.** The CPU core has run large real-world firmware
 > images; the peripheral models cover what that firmware used and are
@@ -70,7 +78,9 @@ low-power modes.
   approximate.
 - **Clocks:** main clock (oscillator / 2, the reset state), PLL x1-x4 and
   subclock (/ 4) from CKSCR. Peripherals run from the right clock, so
-  timing follows clock switches.
+  timing follows clock switches. The main oscillator stops in subclock
+  mode (MCS cleared), which stops and clears the timebase timer; in timer
+  mode only the watch timer runs, and in stop mode nothing does.
 - **Memory:** I/O registers, internal RAM (6 KB by default, `ram_size`),
   extended I/O at 3900-3FFF, ROM at the top of memory, the ROM mirror
   (ROMM) at 004000-00FFFF, and external regions.

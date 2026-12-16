@@ -1,0 +1,22 @@
+[package]
+name = "radiosim"
+version = "0.1.0"
+edition = "2021"
+description = "Simulator for the Mazda RX-8 head unit's MB90F549G firmware"
+license = "BSD-3-Clause"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "radiosim"
+path = "src/bin/radiosim.rs"
+
+[[bin]]
+name = "radiosim-gui"
+path = "src/bin/radiosim-gui.rs"
+
+[dependencies]
+rx8lcd = { path = "../rx8lcd" }
+f2mc16-emulator = { path = ".." }
+eframe = "0.38"

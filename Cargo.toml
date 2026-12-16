@@ -13,5 +13,9 @@ name = "f2mc16_emulator"
 name = "f2emu"
 path = "src/bin/f2emu.rs"
 
+[workspace]
+members = [".", "radiosim", "rx8lcd"]
+resolver = "2"
+
 [profile.release]
 debug = false

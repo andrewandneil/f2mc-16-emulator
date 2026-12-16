@@ -1,0 +1,20 @@
+[package]
+name = "rx8lcd"
+version = "0.1.0"
+edition = "2021"
+description = "RX-8 information display (NJU6623) model, renderer and live viewer"
+license = "BSD-3-Clause"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "rx8lcd"
+path = "src/bin/rx8lcd.rs"
+
+[dependencies]
+tiny-skia = "0.11"
+ab_glyph = "0.2"
+epaint_default_fonts = "0.38"
+eframe = "0.38"
+serialport = { version = "4", default-features = false }

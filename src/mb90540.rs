@@ -12,7 +12,9 @@
 //! Peripherals: ports and external interrupts (INT0-INT7), timebase timer,
 //! watch timer, PPG, 16-bit free-running timer and output compare, UART0,
 //! UART1, serial I/O, A/D converter, low-power modes, interrupt control
-//! registers, clock selection (main clock, PLL x1-x4, subclock) and the
+//! registers, clock selection (main clock, PLL x1-x4, subclock; the main
+//! oscillator, and so the timebase timer, stops in subclock mode, and only
+//! the watch timer runs in timer mode) and the
 //! flash command interface (if enabled). Not modelled: the watchdog (it
 //! never resets), CAN, DMA (EI2OS), the 16-bit reload timers, input capture.
 
@@ -72,6 +74,14 @@ pub struct Mcu {
     pub notes: Vec<String>,
     /// in sleep, timer or stop mode, until an interrupt request
     pub sleeping: bool,
+    /// the low-power mode last requested through LPMCR: 1 sleep, 2 timer,
+    /// 3 stop
+    pub lp_kind: u8,
+    /// PPG borrows that came while the unit's PUF was still set, so made no
+    /// second interrupt, per unit
+    pub ppg_lost: [u64; 4],
+    /// received bytes lost to overrun, per UART
+    pub uart_overruns: [u64; 2],
     /// accesses to addresses with nothing there
     pub unknown: BTreeSet<String>,
     /// address of the instruction being executed (for notes)
@@ -109,6 +119,9 @@ impl Mcu {
             sio_tx: Vec::new(),
             notes: Vec::new(),
             sleeping: false,
+            lp_kind: 0,
+            ppg_lost: [0; 4],
+            uart_overruns: [0; 2],
             unknown: BTreeSet::new(),
             cur_pc: 0,
             tb_acc: 0.0,
@@ -324,7 +337,15 @@ impl Mcu {
                 // interrupt request.
                 if v & 0xC0 != 0 || v & 0x08 == 0 {
                     self.sleeping = true;
+                    self.lp_kind = if v & 0x80 != 0 { 3 } else if v & 0x08 == 0 { 2 } else { 1 };
                 }
+            }
+            0xA1 => {
+                // to the subclock: the timebase timer is cleared (manual 11.4)
+                if self.ram[0xA1] & 0x08 != 0 && v & 0x08 == 0 {
+                    self.tb_acc = 0.0;
+                }
+                self.ram[0xA1] = v;
             }
             0xA9 => {
                 let tbof = if v & 0x08 == 0 { 0 } else { self.ram[0xA9] & 0x08 };
@@ -390,6 +411,11 @@ impl Mcu {
         self.uart[n].rx.extend(bytes);
     }
 
+    /// Bytes queued for a UART's receiver that haven't arrived yet.
+    pub fn uart_rx_pending(&self, n: usize) -> usize {
+        self.uart[n].rx.len()
+    }
+
     /// Drive an input pin. Edges and levels on P90-P93 and P51-P54 reach
     /// the external interrupts INT0-INT7 as ELVR selects.
     pub fn drive_pin(&mut self, port: usize, bit: u8, high: bool) {
@@ -422,6 +448,9 @@ impl Mcu {
     /// Level-sensitive external interrupts request for as long as the pin
     /// stays at the level.
     fn int_levels(&mut self) {
+        if self.ram[0x30] == 0 {
+            return; // no external interrupt enabled
+        }
         for (port, bit) in [(9, 0), (9, 1), (9, 2), (9, 3), (5, 1), (5, 2), (5, 3), (5, 4)] {
             let ch = Self::int_channel(port, bit).unwrap();
             let high = self.pins[port] & (1 << bit) != 0;
@@ -442,12 +471,13 @@ impl Mcu {
         let t = self.time_ns;
         self.int_levels();
 
-        // timebase timer: interval 2^12/14/16/19 oscillator clocks
-        self.tb_acc += dt * self.osc_hz;
-        let tb = [4096.0, 16384.0, 65536.0, 524288.0][(self.ram[0xA9] & 3) as usize];
-        while self.tb_acc >= tb {
-            self.tb_acc -= tb;
-            self.ram[0xA9] |= 0x08;
+        // What runs (manual, 6.1): in subclock mode the main oscillator and
+        // PLL stop; in timer mode only the watch timer runs; in stop mode
+        // nothing does.
+        let parked = self.sleeping && self.lp_kind >= 2;
+        let main_osc = self.ram[0xA1] & 0x08 != 0 && !parked;
+        if self.sleeping && self.lp_kind == 3 {
+            return;
         }
 
         // watch timer: 2^11 subclocks (62.5 ms) * 2^WTC
@@ -456,6 +486,19 @@ impl Mcu {
         while self.wt_acc >= wt {
             self.wt_acc -= wt;
             self.ram[0xAA] |= 0x10;
+        }
+        if parked {
+            return;
+        }
+
+        // timebase timer: interval 2^12/14/16/19 main oscillator clocks
+        if main_osc {
+            self.tb_acc += dt * self.osc_hz;
+        }
+        let tb = [4096.0, 16384.0, 65536.0, 524288.0][(self.ram[0xA9] & 3) as usize];
+        while self.tb_acc >= tb {
+            self.tb_acc -= tb;
+            self.ram[0xA9] |= 0x08;
         }
 
         self.ppg_tick(cycles, hz);
@@ -503,6 +546,7 @@ impl Mcu {
                 let b = self.uart[n].rx.pop_front().unwrap();
                 if self.uart[n].rdrf {
                     self.ram[st] |= ore; // overrun: the byte is lost
+                    self.uart_overruns[n] += 1;
                 } else {
                     self.uart[n].rx_data = b;
                     self.uart[n].rdrf = true;
@@ -613,6 +657,8 @@ impl Mcu {
                 }
             }
             if borrows[0] > 0 && (c0 & 0x80 != 0 || mode == 3) {
+                let lost = borrows[0] as u64 - if self.ram[base] & 0x08 == 0 { 1 } else { 0 };
+                self.ppg_lost[u] += lost;
                 self.ram[base] |= 0x08;
             }
             if borrows[1] > 0 && c1 & 0x80 != 0 {
@@ -623,55 +669,56 @@ impl Mcu {
 
     // ---- interrupts -----------------------------------------------------------------
 
-    fn requests(&self) -> Vec<u8> {
+    /// Calls `f` with the vector of every interrupt being requested.
+    fn requests(&self, mut f: impl FnMut(u8)) {
         let r = &self.ram;
-        let mut v = Vec::new();
         let eirr = r[0x31] & r[0x30];
-        for (i, vec) in [15u8, 20, 24, 27].iter().enumerate() {
-            if eirr & (3 << (2 * i)) != 0 {
-                v.push(*vec);
+        if eirr != 0 {
+            for (i, vec) in [15u8, 20, 24, 27].iter().enumerate() {
+                if eirr & (3 << (2 * i)) != 0 {
+                    f(*vec);
+                }
             }
         }
         if r[0xA9] & 0x18 == 0x18 {
-            v.push(16);
+            f(16);
         }
         if r[0x35] & 0x60 == 0x60 {
-            v.push(18);
+            f(18);
         }
         if r[0x6E] & 0x60 == 0x60 {
-            v.push(19);
+            f(19);
         }
         if r[0x2D] & 0x18 == 0x18 {
-            v.push(21);
+            f(21);
         }
         for (u, vec) in [22u8, 26, 29, 31].iter().enumerate() {
             let (c0, c1) = (r[0x38 + 4 * u], r[0x39 + 4 * u]);
             if c0 & 0x18 == 0x18 || c1 & 0x18 == 0x18 {
-                v.push(*vec);
+                f(*vec);
             }
         }
         if r[0xAA] & 0x30 == 0x30 {
-            v.push(28);
+            f(28);
         }
         if r[0x58] & 0x50 == 0x50 {
-            v.push(32);
+            f(32);
         }
         if r[0x58] & 0xA0 == 0xA0 {
-            v.push(33);
+            f(33);
         }
         if r[0x21] & 0x88 == 0x88 {
-            v.push(37);
+            f(37);
         }
         if r[0x21] & 0x14 == 0x14 {
-            v.push(38);
+            f(38);
         }
         if r[0x27] & 0x12 == 0x12 {
-            v.push(39);
+            f(39);
         }
         if r[0x27] & 0x09 == 0x09 {
-            v.push(40);
+            f(40);
         }
-        v
     }
 
     /// Any enabled request wakes the CPU from a low-power mode, whatever ILM
@@ -740,11 +787,14 @@ impl Bus for Mcu {
 
     /// The highest-priority interrupt request, as (vector, level).
     fn pending_irq(&self) -> Option<(u8, u8)> {
-        self.requests()
-            .into_iter()
-            .map(|vec| (vec, self.ram[0xB0 + ((vec as usize - 11) / 2)] & 7))
-            .filter(|&(_, lvl)| lvl < 7)
-            .min_by_key(|&(vec, lvl)| (lvl, vec))
+        let mut best: Option<(u8, u8)> = None;
+        self.requests(|vec| {
+            let lvl = self.ram[0xB0 + ((vec as usize - 11) / 2)] & 7;
+            if lvl < 7 && best.map_or(true, |(bv, bl)| (lvl, vec) < (bl, bv)) {
+                best = Some((vec, lvl));
+            }
+        });
+        best
     }
 
     fn irq_taken(&mut self, _vector: u8) {

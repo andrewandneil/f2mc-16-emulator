@@ -1,0 +1,17 @@
+[package]
+name = "f2mc16-emulator"
+version = "0.1.0"
+edition = "2021"
+description = "Emulator for Fujitsu F2MC-16LX MCUs of the MB90540/545 series"
+license = "BSD-3-Clause"
+repository = "https://github.com/andrewandneil/f2mc-16-emulator"
+
+[lib]
+name = "f2mc16_emulator"
+
+[[bin]]
+name = "f2emu"
+path = "src/bin/f2emu.rs"
+
+[profile.release]
+debug = false

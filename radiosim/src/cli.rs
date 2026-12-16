@@ -1,25 +1,31 @@
 //! radiosim: runs the Mazda RX-8 head unit's MB90F549G firmware image.
 //!
-//!     radiosim IMAGE [--seconds 5] [--realtime] [--hot]
-//!              [--trace-at FC7C53] [--trace-count 200] [--stats]
-//!              [--press KEY@T[:HOLD] ...] [--panel-debug] [--pin P54=0]
-//!              [--watch 0302] [--pin-reads]
+//! ```text
+//! radiosim IMAGE [--seconds 5] [--realtime] [--hot]
+//!          [--trace-at FC7C53] [--trace-count 200] [--stats]
+//!          [--press KEY@T[:HOLD] ...] [--panel-debug] [--pin P54=0]
+//!          [--watch 0302] [--pin-reads]
+//! ```
 //!
 //! Panel keys (--press, logical key bits of the firmware's table at FFCF7E,
 //! panel type 2), found by pressing each one in the simulator:
-//!     0 power on        1 audio menu (Audio Pilot)   2-7 presets 1-6
-//!     8 FM band         9 AM/MW                       13/14 seek up/down
-//!     16 TP seek        17 auto-memory               others: no visible effect
-//!                                                     in radio mode yet
+//! ```text
+//! 0 power on        1 audio menu (Audio Pilot)   2-7 presets 1-6
+//! 8 FM band         9 AM/MW                       13/14 seek up/down
+//! 16 TP seek        17 auto-memory               others: no visible effect
+//!                                                 in radio mode yet
+//! ```
 //! e.g. radiosim mb90f549g.bin --seconds 8 --press 0@3.5 --press 4@6
 //!
 //! Output lines (stdout), prefixed with simulated time HH:MM:SS mmm:
-//!     LCD| C80 D20 D54 ...   bytes sent to the information display, in the
-//!                            same format as the relay Nano's sniffer, so
-//!                            rx8lcd --replay can show them
-//!     LCD "  TAPE PLAY "     the 12-character text line when it changes
-//!     UART0| / UART1| / SIO|  bytes the firmware transmits
-//!     NOTE ...               simulator messages
+//! ```text
+//! LCD| C80 D20 D54 ...   bytes sent to the information display, in the
+//!                        same format as the relay Nano's sniffer, so
+//!                        rx8lcd --replay can show them
+//! LCD "  TAPE PLAY "     the 12-character text line when it changes
+//! UART0| / UART1| / SIO|  bytes the firmware transmits
+//! NOTE ...               simulator messages
+//! ```
 //! The firmware image contains the radio's code and is not distributed.
 
 use crate::board::{self, Board, Event, MHZ};

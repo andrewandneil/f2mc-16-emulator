@@ -2,15 +2,19 @@
 //! display, from the bytes the relay Nano sniffs off the display link
 //! (firmware/nano-acc-relay, `LCD| C80 D20 ...` lines with LCDRAW 1).
 //!
-//!     rx8lcd                         live, Nano on /dev/ttyUSB0
-//!     rx8lcd --port /dev/ttyUSB1
-//!     rx8lcd --replay sim.log        play a saved log (also radiosim output)
-//!     rx8lcd --replay LOG --png out.png    render the final state, no window
+//! ```text
+//! rx8lcd                         live, Nano on /dev/ttyUSB0
+//! rx8lcd --port /dev/ttyUSB1
+//! rx8lcd --replay sim.log        play a saved log (also radiosim output)
+//! rx8lcd --replay LOG --png out.png    render the final state, no window
+//! ```
 //!
 //! While live it also keeps, so others can follow without the port:
-//!     logs/lcd-live.log   every screen change ("SCREEN" lines) plus the Nano's
-//!                         other lines, timestamped
-//!     logs/lcd-live.png   the current screen, refreshed at most once a second
+//! ```text
+//! logs/lcd-live.log   every screen change ("SCREEN" lines) plus the Nano's
+//!                     other lines, timestamped
+//! logs/lcd-live.png   the current screen, refreshed at most once a second
+//! ```
 //! Turn this off with --no-share. The text box sends a line to the Nano
 //! (e.g. ON, OFF, STATUS, LCDRAW 0).
 

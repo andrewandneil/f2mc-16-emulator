@@ -1,9 +1,11 @@
 //! radiosim-gui: the simulated radio with its information display and a
 //! clickable control panel.
 //!
-//!     radiosim-gui [IMAGE] [--no-md] [--fast] [--variant N]
-//!                  [--press KEY@T[:HOLD] ...] [--power off|acc|ign@T ...]
-//!                  [--screenshot OUT.png@T]
+//! ```text
+//! radiosim-gui [IMAGE] [--no-md] [--fast] [--variant N]
+//!              [--press KEY@T[:HOLD] ...] [--power off|acc|ign@T ...]
+//!              [--screenshot OUT.png@T]
+//! ```
 //!
 //! --press holds a panel key at simulated time T (as in radiosim);
 //! --power turns the key switch at T (the window's OFF/ACC/IGN buttons do the

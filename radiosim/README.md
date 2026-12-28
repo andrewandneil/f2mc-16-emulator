@@ -55,7 +55,8 @@ radio drew it.
   into `LCD|` lines in the relay Nano's sniffer format, so `rx8lcd`
   shows them.
 - **Control panel**: P74-P77 exchange, built from the firmware's own key
-  table. `--press KEY@T[:HOLD]` holds a key (see the list in
+  table (FFCF7E in the 10.01; `--key-table HEX` for another version, such
+  as FFCFAE in the 9.55). `--press KEY@T[:HOLD]` holds a key (see the list in
   `src/cli.rs`); `--turn vol|audio|climate1|climate2:CLICKS@T`
   turns a knob (signed 4-bit deltas in frame bytes 5-7).
 - **MD deck** (`--md`, `--md-tracks N`): the module bus on P20/P51 (INT4)
@@ -69,6 +70,13 @@ radio drew it.
   a cassette in its hardware status. Enough for the radio to find them,
   play, seek and change modes; the replies are the MD's, so details such
   as the tape's FF state aren't modelled. One deck at a time.
+- **External CD changer** (`--xcd`): a six-disc changer at bus address 5
+  (replies start with D), in the frames the radio's changer driver uses:
+  answers the poll and the wake with hardware status (`DB`), the disc
+  list (`DD`, all six slots full) and disc info (`DC`), plays, goes to a
+  track or disc, takes play modes, and sends play status (`D9`) every
+  second while playing. Only firmware with the changer driver plays it;
+  the RX-8's 10.01 has it compiled out.
 - **I²C**: the radio's own bus (P24/P25: settings EEPROM at A2, TDA7437N
   at 8A) and the tuner's bus (P36/P37/P35: the tuner chip at B6, a second
   chip at 32, alignment EEPROM at A0). `--eeprom FILE` loads the A2 EEPROM and saves it back if

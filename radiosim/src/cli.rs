@@ -79,6 +79,7 @@ struct Opts {
     station_levels: Vec<(u32, u16)>,
     levels: Option<(u16, u16)>,
     variant: Option<u8>,
+    key_table: Option<u32>,
     /// print the CPU load (time not asleep) every second
     load: bool,
     /// write the machine cycles spent at each address to this file
@@ -133,6 +134,7 @@ fn parse() -> Opts {
         station_levels: vec![],
         levels: None,
         variant: None,
+        key_table: None,
         load: false,
         profile: None,
         rds: None,
@@ -208,6 +210,7 @@ fn parse() -> Opts {
                 }
                 o.stations = Some(list);
             }
+            "--key-table" => o.key_table = Some(u32::from_str_radix(val().trim_start_matches("0x"), 16).expect("--key-table HEX")),
             "--variant" => o.variant = Some(val().parse().ok().filter(|v| *v < 8).expect("--variant 0-7")),
             "--rds" => {
                 // --rds 98.1=C201:NAME[:PTY][:tp][:ta][:af=88.1/97.6] or none
@@ -249,6 +252,10 @@ fn parse() -> Opts {
             "--tape" => {
                 o.md_tracks = Some(12);
                 o.deck_addr = 0;
+            }
+            "--xcd" => {
+                o.md_tracks = Some(12);
+                o.deck_addr = 5;
             }
             "--turn" => {
                 // --turn KNOB:CLICKS@T, knob vol, audio, climate1, climate2
@@ -345,6 +352,9 @@ pub fn main() {
     }
     if let Some(v) = o.variant {
         board.set_variant(v);
+    }
+    if let Some(t) = o.key_table {
+        board.key_table = t;
     }
     board.levels.extend(o.station_levels.iter().copied());
     if let Some(list) = &o.rds {

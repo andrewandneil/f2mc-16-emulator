@@ -95,6 +95,9 @@ impl Power {
 pub struct Board {
     /// the MCU: memory, on-chip peripherals, flash
     pub mcu: Mcu,
+    /// the firmware's panel key table (byte/bit -> key), FFCF7E in the
+    /// 10.01; FFCFAE in the 9.55 (--key-table)
+    pub key_table: u32,
     pub events: Vec<Event>,
     /// PPG unit 1 (the firmware's tick) borrows lost, by instruction address
     pub tick_lost_at: BTreeMap<u32, u64>,
@@ -147,6 +150,7 @@ impl Board {
         mcu.ram_size = 0x2000; // RAM 0100-20FF
         let mut b = Board {
             mcu,
+            key_table: 0xFFCF7E,
             events: Vec::new(),
             tick_lost_at: BTreeMap::new(),
             tone: 0,
@@ -493,7 +497,11 @@ impl Board {
     /// Panel table as the firmware picks it from the unit variant (13CB,
     /// the P16/P17/P55 straps): 7 -> 2, otherwise the variant (0-4).
     fn panel_type(&self) -> usize {
-        match self.mcu.peek(0x13CB) & 7 {
+        // the unit-variant straps (bit 0 P16, bit 1 P17, bit 2 P55), which
+        // the firmware copies to RAM (0x13CB in the 10.01, 0x13DB in the
+        // 9.55): read from the pins, so any firmware version works
+        let v = (self.mcu.pins[1] >> 6 & 1) | (self.mcu.pins[1] >> 7 & 1) << 1 | (self.mcu.pins[5] >> 5 & 1) << 2;
+        match v {
             7 => 2,
             t => (t as usize).min(4),
         }
@@ -510,9 +518,9 @@ impl Board {
     }
 
     /// Build the 8-byte frame for the current key mask, inverting the
-    /// firmware's own byte/bit -> key table at FFCF7E.
+    /// firmware's own byte/bit -> key table (key_table).
     fn panel_frame(&self) -> [u8; 8] {
-        let base = 0x3CF7E + self.panel_type() * 0x50;
+        let base = (self.key_table - 0xFC0000) as usize + self.panel_type() * 0x50;
         let mut f = [0u8; 8];
         for byte in 0..5 {
             for bit in 0..8 {

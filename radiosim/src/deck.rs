@@ -21,8 +21,11 @@ fn hex(n: &[u8]) -> String {
 pub struct Deck {
     /// bus address: 7 MD (default), 3 CD player, 0 tape (--cd, --tape:
     /// the same model, which the radio's CD and tape drivers, written from
-    /// the same source as the MD driver, talk to in the same frames)
+    /// the same source as the MD driver, talk to in the same frames), 5 the
+    /// external six-disc CD changer (--xcd: its own frames, see on_frame_xcd)
     pub addr: u8,
+    /// external changer: the disc playing (1-6)
+    disc: u8,
     pub tracks: u8,
     track: u8,
     playing: bool,
@@ -56,6 +59,7 @@ impl Deck {
     pub fn new(tracks: u8) -> Deck {
         Deck {
             addr: 7,
+            disc: 1,
             tracks,
             track: 1,
             playing: false,
@@ -105,6 +109,9 @@ impl Deck {
     }
 
     fn send_status_at(&mut self, t: u64) {
+        if self.addr == 5 {
+            return self.send_xcd_status(t);
+        }
         let state = if self.seek_state != 0 { self.seek_state } else if self.playing { 4 } else { 0 };
         let (mm, ss) = ((t / 60).min(99), t % 60);
         let s = format!(
@@ -157,9 +164,132 @@ impl Deck {
         self.text_out.push_back(b);
     }
 
+    // ---- the external CD changer (address 5) ----------------------------
+    // Frames as the 9.55 firmware's changer driver sends and reads them
+    // (docs/protocol.md in mazda-radio-reverse-engineering). Replies start
+    // with D (8 | 5). Six discs of `tracks` tracks each, all slots full.
+
+    /// D9: state, track, disc, minutes, seconds (BCD), repeat 4, random 2 /
+    /// scan 8, then two zero nibbles
+    fn send_xcd_status(&mut self, t: u64) {
+        let state = if self.seek_state != 0 { self.seek_state } else if self.playing { 4 } else { 0 };
+        let (mm, ss) = ((t / 60).min(99), t % 60);
+        let s = format!(
+            "D9{:X}{:02}0{:X}{:02}{:02}{:X}{:X}00",
+            state,
+            self.track,
+            self.disc,
+            mm,
+            ss,
+            if self.repeat { 4 } else { 0 },
+            (if self.shuffle { 2 } else { 0 }) | (if self.scan { 8 } else { 0 })
+        );
+        self.send(&s);
+    }
+
+    /// DB: 9 loaded (B loading), disc, track, detail 0, the play modes
+    fn send_xcd_hw(&mut self, state: u8) {
+        let s = format!(
+            "DB{:X}{:X}{:02}0{:X}{:X}00",
+            state,
+            self.disc,
+            self.track,
+            if self.repeat { 4 } else { 0 },
+            (if self.shuffle { 2 } else { 0 }) | (if self.scan { 8 } else { 0 })
+        );
+        self.send(&s);
+    }
+
+    /// DC: disc, two unread nibbles, last track, four unread, F = read
+    fn send_xcd_info(&mut self) {
+        let s = format!("DC{:X}01{:02}0000F", self.disc, self.tracks);
+        self.send(&s);
+    }
+
+    fn on_frame_xcd(&mut self, body: &[u8], now: u64) {
+        if body.len() == 2 && body[1] == 8 {
+            self.send("D81");
+            self.send_xcd_hw(9);
+            return;
+        }
+        if body.len() == 2 && body[1] == 9 {
+            self.send_xcd_hw(9);
+            self.send("DD123456000000800"); // slots 1-6 full
+            self.send_xcd_info();
+            if self.playing {
+                self.send_status(now);
+            }
+            return;
+        }
+        if body[1] != 1 || body.len() < 4 {
+            return;
+        }
+        match body[2] {
+            1 if body.len() >= 5 => {
+                let cmd = body[3] << 4 | body[4];
+                self.log.push(format!("xcd: playback command {:02X}", cmd));
+                match cmd {
+                    0x04 => self.seek_state = 6,
+                    0x08 => self.seek_state = 7,
+                    0x01 => {
+                        self.seek_state = 0;
+                        if !self.playing {
+                            self.freeze(now);
+                            self.playing = true;
+                            self.log.push("xcd: play".into());
+                        }
+                    }
+                    0x40 => {
+                        self.seek_state = 0;
+                        if self.playing {
+                            self.freeze(now);
+                            self.playing = false;
+                            self.log.push("xcd: stop".into());
+                        }
+                    }
+                    _ => {}
+                }
+                self.send_status(now);
+            }
+            3 if body.len() >= 6 => {
+                let (d, t) = (body[3], body[4] * 10 + body[5]);
+                if d == 0 {
+                    if (1..=self.tracks).contains(&t) {
+                        self.track = t;
+                        self.log.push(format!("xcd: go to track {}", t));
+                    }
+                } else if (1..=6).contains(&d) {
+                    self.disc = d;
+                    self.track = 1;
+                    self.log.push(format!("xcd: go to disc {}", d));
+                    self.send_xcd_hw(0xB); // changing
+                    self.send_xcd_hw(9); // loaded
+                    self.send_xcd_info();
+                }
+                self.pos_s = 0;
+                self.pos_at = now;
+                self.send_status(now);
+            }
+            4 if body.len() >= 6 => {
+                self.repeat = body[3] & 4 != 0;
+                self.shuffle = body[4] & 2 != 0;
+                self.scan = body[4] & 8 != 0;
+                self.log.push(format!(
+                    "xcd: modes repeat {} random {} scan {}",
+                    self.repeat as u8, self.shuffle as u8, self.scan as u8
+                ));
+                self.send_status(now);
+            }
+            _ => {}
+        }
+    }
+
     fn on_frame(&mut self, n: &[u8], now: u64) {
         if n.len() < 3 || n[0] != self.addr {
             return;
+        }
+        if self.addr == 5 {
+            return self.on_frame_xcd(&n[..n.len() - 1], now);
         }
         let body = &n[..n.len() - 1];
         if body.len() == 2 && body[1] == 8 {

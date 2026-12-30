@@ -99,6 +99,8 @@ struct Shared {
     script: Vec<(u64, u64, u32)>,
     /// scripted key switch changes: (us, position), applied once each
     power_script: Vec<(u64, Power)>,
+    /// scripted RAM writes: (us, address, value), applied once each
+    pokes: Vec<(u64, usize, u8)>,
     /// unit-variant straps (applied on restart)
     variant: u8,
     /// toggle a traffic announcement on the received network
@@ -192,6 +194,11 @@ fn run_sim(rom: Vec<u8>, sh: Arc<Mutex<Shared>>, ctx: egui::Context) {
                 if lcd_changed && s.lcd != lcd {
                     s.lcd = lcd.clone();
                     s.lcd_seq += 1;
+                }
+                while let Some(i) = s.pokes.iter().position(|&(t, _, _)| now / MHZ >= t) {
+                    let (_, a, v) = s.pokes.remove(i);
+                    emu.cpu.bus.poke(a, v);
+                    s.log(format!("{} POKE {:04X} = {:02X}", stamp(now), a, v));
                 }
                 if s.power != power {
                     power = s.power;
@@ -509,6 +516,7 @@ pub fn main(default_image: &str) {
     let (mut md, mut realtime) = (true, true);
     let mut script = Vec::new();
     let mut power_script = Vec::new();
+    let mut pokes = Vec::new();
     let mut shot = None;
     let mut variant = 7u8;
     let mut args = std::env::args().skip(1);
@@ -526,6 +534,13 @@ pub fn main(default_image: &str) {
                 let (p, t) = v.split_once('@').expect("--power off|acc|ign@T");
                 power_script.push(((t.parse::<f64>().expect("time") * 1e6) as u64, Power::parse(p).expect("off|acc|ign")));
             }
+            "--poke" => {
+                let v = args.next().expect("--poke HEX=VAL@T");
+                let (av, t) = v.split_once('@').expect("--poke HEX=VAL@T");
+                let (a, val) = av.split_once('=').expect("--poke HEX=VAL@T");
+                let num = |x: &str| match x.strip_prefix("0x") { Some(h) => u8::from_str_radix(h, 16), None => x.parse() };
+                pokes.push(((t.parse::<f64>().expect("time") * 1e6) as u64, usize::from_str_radix(a, 16).expect("hex address"), num(val).expect("value 0-255 or 0xHH")));
+            }
             "--screenshot" => {
                 let v = args.next().expect("--screenshot OUT.png@T");
                 let (p, t) = v.rsplit_once('@').expect("--screenshot OUT.png@T");
@@ -536,7 +551,7 @@ pub fn main(default_image: &str) {
             "--mute" => SOUND.store(false, Ordering::Relaxed),
             "--fast" => realtime = false,
             "-h" | "--help" => {
-                println!("usage: radiosim-gui [IMAGE] [--no-md] [--fast] [--mute] [--variant N] [--press KEY@T[:HOLD]] [--power off|acc|ign@T] [--screenshot OUT.png@T]");
+                println!("usage: radiosim-gui [IMAGE] [--no-md] [--fast] [--mute] [--variant N] [--press KEY@T[:HOLD]] [--power off|acc|ign@T] [--poke HEX=VAL@T] [--screenshot OUT.png@T]");
                 return;
             }
             _ => image = a,
@@ -546,7 +561,7 @@ pub fn main(default_image: &str) {
         eprintln!("radiosim-gui: {image}: {e}");
         std::process::exit(2)
     });
-    let sh = Arc::new(Mutex::new(Shared { md, realtime, script, power_script, variant, ..Default::default() }));
+    let sh = Arc::new(Mutex::new(Shared { md, realtime, script, power_script, pokes, variant, ..Default::default() }));
     if let Err(e) = start_audio() {
         eprintln!("radiosim-gui: no beeper sound ({e})");
     }

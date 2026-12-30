@@ -27,7 +27,8 @@ volume, [ ] audio knob). Scroll over a knob's middle button to turn it.
 The log shows the module bus traffic and the deck's actions. Options:
 `--no-md`, `--fast`, `--variant N` (4 is the RDS unit: its panel has the AF
 and PTY keys; also a box in the window), and for testing
-`--press KEY@T[:HOLD]` and `--screenshot OUT.png@T`. "traffic news" starts
+`--press KEY@T[:HOLD]`, `--poke HEX=VAL@T` (writes one RAM byte at time T) and
+`--screenshot OUT.png@T`. "traffic news" starts
 or ends a traffic announcement on the network being received.
 
 The command-line version prints everything instead:
